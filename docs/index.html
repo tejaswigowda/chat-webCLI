@@ -589,7 +589,7 @@
   </style>
   <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js"></script>
 </head>
-<body>
+<body data-webcli-status="idle">
   <header>
     <button id="sidebar-toggle" aria-label="Toggle chat list" aria-expanded="false"><i class="fas fa-bars"></i></button>
     <h1><i class="fas fa-comments"></i> Chat webCLI</h1>
@@ -646,6 +646,7 @@
 
   <script type="module">
     import * as webllm from "https://esm.run/@mlc-ai/web-llm";
+    import { parseRunParams, makeTextArtifact } from "./webcli.js";
     // Semantic embeddings for RAG - runs entirely locally
     const { pipeline } = await import("https://cdn.jsdelivr.net/npm/@xenova/transformers@2.6.0");
     let embeddingPipeline = null;
@@ -1418,6 +1419,79 @@
         loadChatsFromStorage();
       }
     })();
+
+    async function runFromUrl() {
+      const params = parseRunParams(location.search, location.hash);
+      if (!params) return;
+
+      document.body.dataset.webcliStatus = "loading";
+      window.__webcli_result = null;
+      let reply = "";
+      try {
+        if (params.model) {
+          const model = [...modelSelect.options].find(option => option.value === params.model);
+          if (!model) throw new Error(`Unknown model: ${params.model}`);
+          modelSelect.value = params.model;
+        }
+
+        const modelId = modelSelect.value;
+        statusText.textContent = `Loading ${modelId}...`;
+        progressWrap.style.display = "block";
+        progressBar.style.width = "0%";
+        engine = await webllm.CreateMLCEngine(modelId, {
+          initProgressCallback: (progress) => {
+            statusText.textContent = progress.text ?? `Loading... ${Math.round((progress.progress ?? 0) * 100)}%`;
+            progressBar.style.width = `${Math.round((progress.progress ?? 0) * 100)}%`;
+          }
+        });
+        progressWrap.style.display = "none";
+        statusText.textContent = `✓ ${modelId} loaded`;
+        modelSelect.disabled = false;
+        loadBtn.disabled = false;
+        userInput.disabled = false;
+        sendBtn.disabled = false;
+
+        document.body.dataset.webcliStatus = "running";
+        const ragContext = await retrieveRelevantContext(params.prompt);
+        const systemPrompt = `You are a helpful AI assistant.${ragContext ? ragContext : ""}`;
+        const chunks = await engine.chat.completions.create({
+          messages: [
+            { role: "system", content: systemPrompt },
+            { role: "user", content: params.prompt },
+          ],
+          stream: true,
+          temperature: params.temperature,
+        });
+
+        for await (const chunk of chunks) {
+          reply += chunk.choices[0]?.delta?.content ?? "";
+        }
+        appendMessage("user", params.prompt);
+        appendMessage("assistant", reply, false, modelId);
+
+        window.__webcli_result = {
+          ok: true,
+          op: "chat",
+          artifact: makeTextArtifact(reply, "response.txt"),
+          error: null,
+          meta: { tool: "chat", model: modelId, prompt: params.prompt },
+        };
+        document.body.dataset.webcliStatus = "done";
+      } catch (err) {
+        const message = err.message || String(err);
+        window.__webcli_result = {
+          ok: false,
+          op: "chat",
+          artifact: null,
+          error: message,
+          meta: { tool: "chat" },
+        };
+        statusText.textContent = `Error: ${message}`;
+        document.body.dataset.webcliStatus = "error";
+      }
+    }
+
+    runFromUrl();
 
     function appendMessage(role, text, streaming = false, model = null) {
       const wrap = document.createElement("div");
